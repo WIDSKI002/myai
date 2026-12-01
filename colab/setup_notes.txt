@@ -1,2 +1,0 @@
-Notebook uruchamia aplikację FastAPI i Cloudflare Quick Tunnel.
-Ustaw MYAI_PASSWORD na silne hasło. Nie udostępniaj adresu tunelu.
