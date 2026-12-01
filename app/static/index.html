@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="pl">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>MyAI</title>
+<style>
+:root{color-scheme:dark;--bg:#101114;--panel:#17191e;--line:#292c33;--text:#eceef2;--muted:#9ba1ad;--accent:#d9e2f2}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--text);font:15px/1.55 system-ui,-apple-system,Segoe UI,sans-serif}
+main{max-width:900px;margin:auto;min-height:100vh;display:flex;flex-direction:column;padding:28px 22px}
+header{display:flex;align-items:center;justify-content:space-between;border-bottom:1px solid var(--line);padding-bottom:18px}
+h1{font-size:19px;font-weight:650;margin:0}.sub{color:var(--muted);font-size:12px}
+#chat{flex:1;padding:26px 0 120px}.msg{padding:16px 18px;border:1px solid var(--line);border-radius:14px;margin:12px 0;white-space:pre-wrap;overflow-wrap:anywhere}
+.user{background:#1b1e24}.assistant{background:#14161a}.role{font-size:11px;color:var(--muted);margin-bottom:7px;text-transform:uppercase;letter-spacing:.08em}
+form{position:fixed;bottom:0;left:0;right:0;background:linear-gradient(transparent,var(--bg) 20%);padding:24px 20px}
+.composer{max-width:856px;margin:auto;display:flex;gap:10px;background:var(--panel);border:1px solid #383c45;border-radius:16px;padding:10px}
+textarea{flex:1;resize:vertical;min-height:48px;max-height:180px;background:transparent;color:var(--text);border:0;outline:0;font:inherit;padding:10px}
+button{background:var(--accent);color:#11151b;border:0;border-radius:11px;padding:0 18px;font-weight:650;cursor:pointer}
+button:disabled{opacity:.5}.tools{display:flex;gap:8px} .tools button{background:transparent;color:var(--muted);border:1px solid var(--line);padding:7px 10px;font-size:12px}
+#status{color:var(--muted);font-size:12px;max-width:856px;margin:7px auto 0}
+</style>
+</head>
+<body><main>
+<header><div><h1>MyAI</h1><div class="sub">Prywatny asystent z pamięcią</div></div>
+<div class="tools"><button id="reload">Odśwież historię</button><button id="mem">Pamięć</button></div></header>
+<section id="chat"></section>
+<form id="form"><div class="composer"><textarea id="input" placeholder="Napisz wiadomość..." required></textarea><button id="send">Wyślij</button></div><div id="status">Historia zapisuje się automatycznie.</div></form>
+</main>
+<script>
+const chat=document.querySelector('#chat'), input=document.querySelector('#input'), status=document.querySelector('#status'), send=document.querySelector('#send');
+function add(role,content){const d=document.createElement('div');d.className='msg '+role;const r=document.createElement('div');r.className='role';r.textContent=role==='user'?'Ty':'MyAI';const t=document.createElement('div');t.textContent=content;d.append(r,t);chat.append(d);window.scrollTo(0,document.body.scrollHeight)}
+async function load(){chat.innerHTML='';const r=await fetch('/api/history');if(!r.ok){status.textContent='Nie udało się pobrać historii';return}for(const m of await r.json())add(m.role,m.content)}
+document.querySelector('#reload').onclick=load;
+document.querySelector('#mem').onclick=async()=>{const rows=await (await fetch('/api/memories')).json();const text=rows.map(x=>`${x.id}. ${x.content}`).join('\n')||'Brak zapisanych wspomnień';const value=prompt('Zapisane wspomnienia (podgląd):\n'+text+'\n\nAby dodać wspomnienie, wpisz je tutaj:');if(value){await fetch('/api/memories',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:value})});alert('Dodano wspomnienie.')}};
+document.querySelector('#form').onsubmit=async e=>{e.preventDefault();const message=input.value.trim();if(!message)return;input.value='';add('user',message);send.disabled=true;status.textContent='MyAI przygotowuje odpowiedź…';try{const r=await fetch('/api/chat',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({message})});const data=await r.json();if(!r.ok)throw new Error(data.detail||'Błąd');add('assistant',data.answer);status.textContent='Zapisano.'}catch(err){status.textContent='Błąd: '+err.message}finally{send.disabled=false;input.focus()}};
+load();
+</script></body></html>
