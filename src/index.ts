@@ -1,6 +1,5 @@
 interface Env {
   DB: D1Database;
-  MEDIA: R2Bucket;
   AI: { run(model: string, inputs: Record<string, unknown>): Promise<any> };
   ASSETS: Fetcher;
   APP_PASSWORD: string;
@@ -14,7 +13,7 @@ type ChatMessage = { role: "system" | "user" | "assistant"; content: string };
 
 const COOKIE_NAME = "myai_session";
 const SESSION_DAYS = 14;
-const MAX_IMAGE_BYTES = 5 * 1024 * 1024;
+const MAX_IMAGE_BYTES = 1_500_000;
 const MAX_IMAGES_PER_MESSAGE = 3;
 const ALLOWED_IMAGE_TYPES = new Set(["image/jpeg", "image/png", "image/webp"]);
 const DEFAULT_TEXT_MODEL = "@cf/meta/llama-3.1-8b-instruct-fast";
@@ -158,19 +157,32 @@ async function toDataUrl(bytes: ArrayBuffer, mimeType: string): Promise<string> 
   return `data:${mimeType};base64,${btoa(binary)}`;
 }
 
-async function findLatestAttachments(env: Env, conversationId: string): Promise<Array<{ r2_key: string; mime_type: string }>> {
+async function findLatestAttachments(
+  env: Env,
+  conversationId: string
+): Promise<Array<{ image_data: ArrayBuffer; mime_type: string }>> {
+
   const latest = await env.DB.prepare(
-    `SELECT m.id AS message_id FROM messages m
+    `SELECT m.id AS message_id
+     FROM messages m
      JOIN attachments a ON a.message_id = m.id
-     WHERE m.conversation_id = ? ORDER BY m.rowid DESC LIMIT 1`
-  ).bind(conversationId).first<{ message_id: string }>();
+     WHERE m.conversation_id = ?
+     ORDER BY m.rowid DESC LIMIT 1`
+  ).bind(conversationId)
+    .first<{ message_id: string }>();
+
   if (!latest) return [];
+
   const rows = await env.DB.prepare(
-    "SELECT r2_key, mime_type FROM attachments WHERE message_id = ? ORDER BY rowid ASC LIMIT 3"
-  ).bind(latest.message_id).all<{ r2_key: string; mime_type: string }>();
+    `SELECT image_data, mime_type
+     FROM attachments
+     WHERE message_id = ?
+     ORDER BY rowid ASC LIMIT 3`
+  ).bind(latest.message_id)
+    .all<{ image_data: ArrayBuffer; mime_type: string }>();
+
   return rows.results || [];
 }
-
 function asksAboutPreviousImage(message: string): boolean {
   return /(zdję|fotograf|obraz|obrazek|screen|zrzut|na nim|na niej|na tym|ten obraz|ta fotografia|co przedstawia|co widać)/i.test(message);
 }
@@ -206,8 +218,10 @@ async function makeAssistantAnswer(
   if (!images.length && asksAboutPreviousImage(latestUserMessage)) {
     const previous = await findLatestAttachments(env, conversationId);
     for (const item of previous) {
-      const object = await env.MEDIA.get(item.r2_key);
-      if (object) images.push({ bytes: await object.arrayBuffer(), mimeType: item.mime_type });
+ images.push({
+  bytes: item.image_data,
+  mimeType: item.mime_type
+});
     }
   }
 
@@ -415,11 +429,17 @@ async function handleApi(request: Request, env: Env, ctx: ExecutionContext): Pro
     for (const imageFile of imageFiles) {
       const bytes = await imageFile.arrayBuffer();
       const attachmentId = crypto.randomUUID();
-      const key = `private/${attachmentId}`;
-      await env.MEDIA.put(key, bytes, { httpMetadata: { contentType: imageFile.type } });
-      await env.DB.prepare(
-        "INSERT INTO attachments (id, message_id, r2_key, mime_type, size_bytes) VALUES (?, ?, ?, ?, ?)"
-      ).bind(attachmentId, messageId, key, imageFile.type, imageFile.size).run();
+    await env.DB.prepare(
+  `INSERT INTO attachments
+   (id, message_id, image_data, mime_type, size_bytes)
+   VALUES (?, ?, ?, ?, ?)`
+).bind(
+  attachmentId,
+  messageId,
+  bytes,
+  imageFile.type,
+  bytes.byteLength
+).run();
       uploadedImages.push({ bytes, mimeType: imageFile.type });
     }
 
@@ -444,23 +464,29 @@ async function handleApi(request: Request, env: Env, ctx: ExecutionContext): Pro
     }
   }
 
-  const mediaMatch = path.match(/^\/api\/media\/([^/]+)$/);
-  if (mediaMatch && method === "GET") {
-    const id = decodeURIComponent(mediaMatch[1]);
-    const row = await env.DB.prepare("SELECT r2_key, mime_type FROM attachments WHERE id = ?")
-      .bind(id).first<{ r2_key: string; mime_type: string }>();
-    if (!row) return error("Nie znaleziono zdjęcia.", 404);
-    const object = await env.MEDIA.get(row.r2_key);
-    if (!object) return error("Plik nie istnieje w magazynie.", 404);
-    return new Response(object.body, {
-      headers: {
-        "Content-Type": row.mime_type,
-        "Cache-Control": "private, no-store",
-        "X-Content-Type-Options": "nosniff",
-        "Content-Security-Policy": "default-src 'none'; sandbox"
-      }
-    });
-  }
+ const mediaMatch = path.match(/^\/api\/media\/([^/]+)$/);
+
+if (mediaMatch && method === "GET") {
+  const id = decodeURIComponent(mediaMatch[1]);
+
+  const row = await env.DB.prepare(
+    "SELECT image_data, mime_type FROM attachments WHERE id = ?"
+  ).bind(id).first<{
+    image_data: ArrayBuffer;
+    mime_type: string;
+  }>();
+
+  if (!row) return error("Nie znaleziono zdjęcia.", 404);
+
+  return new Response(row.image_data, {
+    headers: {
+      "Content-Type": row.mime_type,
+      "Cache-Control": "private, no-store",
+      "X-Content-Type-Options": "nosniff",
+      "Content-Security-Policy": "default-src 'none'; sandbox"
+    }
+  });
+}
 
   if (path === "/api/memories" && method === "GET") {
     const rows = await env.DB.prepare("SELECT id, content, created_at FROM memories ORDER BY created_at DESC, rowid DESC LIMIT 100").all();

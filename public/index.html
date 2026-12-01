@@ -101,16 +101,85 @@ function renderPreviews() {
   });
   $('#previews').classList.toggle('hidden', state.images.length === 0);
 }
-function setImages(files) {
-  const incoming = [...files].filter(file => file.type.startsWith('image/'));
-  if (!incoming.length) return;
-  for (const file of incoming) {
-    if (!['image/jpeg','image/png','image/webp'].includes(file.type)) { setStatus('Dozwolone formaty zdjęć: JPG, PNG i WebP.'); continue; }
-    if (file.size > 5 * 1024 * 1024) { setStatus('Każde zdjęcie może mieć maksymalnie 5 MB.'); continue; }
-    if (state.images.length >= 3) { setStatus('Możesz dodać maksymalnie 3 zdjęcia w jednej wiadomości.'); break; }
-    state.images.push(file); state.objectUrls.push(URL.createObjectURL(file));
+async function compressImage(file) {
+  const bitmap = await createImageBitmap(file);
+
+  const maxSide = 1600;
+  const scale = Math.min(
+    1,
+    maxSide / Math.max(bitmap.width, bitmap.height)
+  );
+
+  const canvas = document.createElement('canvas');
+
+  canvas.width = Math.round(bitmap.width * scale);
+  canvas.height = Math.round(bitmap.height * scale);
+
+  const ctx = canvas.getContext('2d');
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+
+  let blob;
+
+  for (const quality of [0.82, 0.72, 0.62, 0.52]) {
+    blob = await new Promise(resolve => {
+      canvas.toBlob(resolve, 'image/jpeg', quality);
+    });
+
+    if (blob && blob.size <= 1500000) break;
   }
-  renderPreviews(); if(state.images.length) setStatus('');
+
+  if (!blob || blob.size > 1500000) {
+    throw new Error('Zdjęcie jest zbyt duże po kompresji.');
+  }
+
+  return new File(
+    [blob],
+    'myai-image.jpg',
+    { type: 'image/jpeg' }
+  );
+}
+
+async function setImages(files) {
+  const incoming = [...files].filter(file =>
+    file.type.startsWith('image/')
+  );
+
+  for (const file of incoming) {
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
+      setStatus('Dozwolone formaty: JPG, PNG i WebP.');
+      continue;
+    }
+
+    if (file.size > 12 * 1024 * 1024) {
+      setStatus('Oryginalne zdjęcie może mieć maksymalnie 12 MB.');
+      continue;
+    }
+
+    if (state.images.length >= 3) {
+      setStatus('Maksymalnie 3 zdjęcia w jednej wiadomości.');
+      break;
+    }
+
+    try {
+      const compressed = await compressImage(file);
+
+      state.images.push(compressed);
+      state.objectUrls.push(
+        URL.createObjectURL(compressed)
+      );
+    } catch (error) {
+      setStatus(error.message);
+    }
+  }
+
+  renderPreviews();
+
+  if (state.images.length) setStatus('');
 }
 function scrollBottom() { $('#messages').scrollTop = $('#messages').scrollHeight; }
 function addMessage(role, content, images = [], isTyping = false) {
